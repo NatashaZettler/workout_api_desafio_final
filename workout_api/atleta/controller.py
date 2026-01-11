@@ -1,15 +1,19 @@
 from datetime import datetime
 from uuid import uuid4
-from fastapi import APIRouter, Body, HTTPException, status
+from fastapi import APIRouter, Body, HTTPException, status, Query
 from pydantic import UUID4
+from typing import Optional
 
-from workout_api.atleta.schemas import AtletaIn, AtletaOut, AtletaUpdate
+from workout_api.atleta.schemas import AtletaIn, AtletaOut, AtletaUpdate, AtletaList
 from workout_api.atleta.models import AtletaModel
 from workout_api.categorias.models import CategoriaModel
 from workout_api.centro_treinamento.models import CentroTreinamentoModel
 
 from workout_api.contrib.dependencies import DatabaseDependency
 from sqlalchemy.future import select
+from sqlalchemy.exc import IntegrityError
+from fastapi_pagination import Page, add_pagination, paginate
+from fastapi_pagination.links import Page as PageLinks
 
 router = APIRouter()
 
@@ -54,6 +58,11 @@ async def post(
         
         db_session.add(atleta_model)
         await db_session.commit()
+    except IntegrityError:
+        raise HTTPException(
+            status_code=status.HTTP_303_SEE_OTHER, 
+            detail=f'Já existe um atleta cadastrado com o cpf: {atleta_in.cpf}'
+        )
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, 
@@ -67,12 +76,26 @@ async def post(
     '/', 
     summary='Consultar todos os Atletas',
     status_code=status.HTTP_200_OK,
-    response_model=list[AtletaOut],
+    response_model=Page[AtletaList],
 )
-async def query(db_session: DatabaseDependency) -> list[AtletaOut]:
-    atletas: list[AtletaOut] = (await db_session.execute(select(AtletaModel))).scalars().all()
+async def query(
+    db_session: DatabaseDependency,
+    nome: Optional[str] = Query(None, description="Filtrar por nome do atleta"),
+    cpf: Optional[str] = Query(None, description="Filtrar por CPF do atleta")
+) -> Page[AtletaList]:
+    query_stmt = select(AtletaModel)
     
-    return [AtletaOut.model_validate(atleta) for atleta in atletas]
+    if nome:
+        query_stmt = query_stmt.filter(AtletaModel.nome == nome)
+    
+    if cpf:
+        query_stmt = query_stmt.filter(AtletaModel.cpf == cpf)
+    
+    atletas = (await db_session.execute(query_stmt)).scalars().all()
+    
+    atletas_list = [AtletaList.model_validate(atleta) for atleta in atletas]
+    
+    return paginate(atletas_list)
 
 
 @router.get(
